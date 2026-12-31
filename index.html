@@ -24,6 +24,9 @@ button{font:700 1rem system-ui;padding:12px 16px;border:3px solid transparent;bo
 button[aria-pressed=true]{border-color:#ffd23f}
 #shop,#maps,#opts,#modes,#gear{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
 #shop[hidden]{display:none}
+#online{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:420px}
+#online p{width:100%;color:#ffd23f}
+#code{font:700 1.1rem system-ui;width:5em;padding:10px;border:0;border-radius:12px;text-align:center}
 #play{font-size:1.3rem;padding:14px 44px;background:#ffd23f;color:#14213d;box-shadow:0 5px 0 #b35c00}
 </style>
 <canvas id="c"></canvas>
@@ -36,6 +39,7 @@ button[aria-pressed=true]{border-color:#ffd23f}
   <div id="modes"></div>
   <div id="maps"></div>
   <div id="opts"></div>
+  <div id="online"><button id="coop">🤝 Удвох проти ботів</button><button id="vs">⚔️ Один проти одного</button><input id="code" inputmode="numeric" maxlength="4" placeholder="Код"><button id="join">Приєднатися</button><p id="net"></p></div>
   <button id="shopBtn">🛒 Магазин</button>
   <div id="shop" hidden></div>
   <p>Телефон: лівою половиною екрана рухайтесь, правою прицілюйтесь і відпускайте. Жовта кнопка запускає суперудар.<br>Комп'ютер: WASD, миша, пробіл для суперудару.</p>
@@ -112,6 +116,9 @@ const GEAR=[
  {id:'glove',name:'🥊 Рукавиці',info:'+12% шкоди',price:150,use:u=>u.pow=1.12}];
 const BUFFS=[{icon:'⚡',name:'швидкість!',color:'#ffd23f',use:u=>u.fast=8},{icon:'🔥',name:'лють!',color:'#ff7b00',use:u=>u.rage=8},{icon:'🛡️',name:'захист!',color:'#7fd8ff',use:u=>u.shield=6}];
 let buffs=[],buffNext=8;
+function fresh(){return{role:null,peer:null,conn:null,ok:false,vs:false,id:0,hero:0,eq:[],in:{dx:0,dy:0},t:0}}
+let net=fresh();
+const send=m=>{if(net.conn&&net.conn.open)net.conn.send(m)};
 const boost=u=>u.pow*(u.rage>0?1.4:1);
 function buffStep(dt){
   if((buffNext-=dt)<=0&&buffs.length<3){
@@ -185,6 +192,11 @@ function reset(){
   if(save.mode==2){ball=null;gem={next:2,timer:15,lead:-1}}
   buffs=[];buffNext=8;
   for(const i of GEAR)if(save.eq.includes(i.id))i.use(me);
+  units.forEach((u,i)=>u.id=i);
+  if(net.role=='host'&&net.ok&&save.mode){
+    const u=units[net.id];u.bot=false;u.name='Друг';u.h=HEROES[net.hero];u.hp=u.max=u.h.hp;u.color=u.h.color;
+    for(const i of GEAR)if(net.eq.includes(i.id))i.use(u);
+  }
 }
 function go(u,dx,dy,dt,speed){
   const nx=u.x+dx*speed*dt,ny=u.y+dy*speed*dt;
@@ -192,6 +204,7 @@ function go(u,dx,dy,dt,speed){
   if(!solid(u.x,ny,15))u.y=ny;
 }
 function fire(u,a,sup){
+  if(net.role=='guest'){if(u==me&&running)send({t:'f',a,sup:!!sup});return}
   if(!running||u.hp<=0)return;
   if(sup?u.sup<1:(u.ammo<1||u.cd>0))return;
   if(sup){u.sup=0;if(u==me)shake=.3}else{u.ammo--;u.cd=u.bot?.8:.25}
@@ -269,6 +282,15 @@ function botThink(u,dt){
   const foe=t&&dist(u,t)<u.h.range*.9&&clear(u,t)?t:box&&dist(u,box)<u.h.range*.8&&clear(u,box)?box:null;
   if(foe){u.dir=ang(u,foe);if(Math.random()<dt*LEVELS[save.level].rate)fire(u,u.dir+(Math.random()-.5)*.3,u.sup>=1&&!foe.box)}
 }
+function stick(){
+  if(move)return{dx:(move.x-move.sx)/40,dy:(move.y-move.sy)/40};
+  return{dx:(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0),dy:(keys.KeyS||keys.ArrowDown?1:0)-(keys.KeyW||keys.ArrowUp?1:0)};
+}
+function steer(u,{dx,dy},dt){
+  const m=Math.hypot(dx,dy);
+  if(!(m>.1&&u.hp>0))return;
+  const k=Math.max(1,m);go(u,dx/k,dy/k,dt,u.h.speed*u.spd*(u.fast>0?1.35:1));u.dir=Math.atan2(dy,dx);
+}
 function update(dt){
   time+=dt;shake=Math.max(0,shake-dt);
   zone=ball||gem?0:Math.min(W/2-110,Math.max(0,(time-20)*5));
@@ -279,11 +301,8 @@ function update(dt){
     else if(u.hurt>3)u.hp=Math.min(u.max,u.hp+u.max*.12*dt);
     if(u.bot)botThink(u,dt);
   }
-  let dx=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0),
-      dy=(keys.KeyS||keys.ArrowDown?1:0)-(keys.KeyW||keys.ArrowUp?1:0);
-  if(move){dx=(move.x-move.sx)/40;dy=(move.y-move.sy)/40}
-  const m=Math.hypot(dx,dy);
-  if(m>.1&&me.hp>0){const k=Math.max(1,m);go(me,dx/k,dy/k,dt,me.h.speed*me.spd*(me.fast>0?1.35:1));me.dir=Math.atan2(dy,dx)}
+  steer(me,stick(),dt);
+  if(net.ok){const f=units.find(u=>u.id==net.id);if(f)steer(f,net.in,dt)}
   for(const s of shots){
     s.x+=s.vx*dt;s.y+=s.vy*dt;s.life-=dt;
     if(tile(s.x,s.y)=='#'){
@@ -329,8 +348,10 @@ function update(dt){
 }
 function end(a,b){
   running=false;move=aim=null;menu.hidden=false;
+  if(net.role=='host')send({t:'end',b,score});
+  if(ball||gem){const d=score[me.team]-score[1-me.team];a=d>0?'Перемога!':d<0?'Поразка':'Нічия'}
   let gain=me.hp<=0?[35,25,15,10,5][Math.max(0,Math.min(4,units.length-1))]:60;
-  const team=ball||gem,won=team?score[0]>score[1]:me.hp>0,draw=team&&score[0]==score[1];
+  const team=ball||gem,won=team?score[me.team]>score[1-me.team]:me.hp>0,draw=team&&score[0]==score[1];
   const cup=won?10:draw?0:!team&&units.length<3?3:-3;
   if(team)gain=won?60:draw?30:15;
   gain=Math.round(gain*LEVELS[save.level].coin);save.cups=Math.max(0,save.cups+cup);
@@ -399,9 +420,9 @@ function draw(){
   g.setTransform(d,0,0,d,0,0);
   if(!running)return;
   label(ball?score[0]+' : '+score[1]+'   ⏱ '+Math.max(0,120-time|0):gem?'💎 '+score[0]+' : '+score[1]:'Бійців: '+units.length,w/2,30,20,'#fff');
-  if(gem&&gem.lead>=0)label((gem.lead?'Суперники':'Ваша команда')+' перемагає через '+Math.ceil(gem.timer),w/2,58,18,gem.lead?'#ff6b6b':'#5ee05e');
+  if(gem&&gem.lead>=0)label((gem.lead!=me.team?'Суперники перемагають':'Ваша команда перемагає')+' через '+Math.ceil(gem.timer),w/2,58,18,gem.lead!=me.team?'#ff6b6b':'#5ee05e');
   else if(gem&&time<6)label('Зберіть 10 кристалів і втримайте їх',w/2,58,16,'#ffd23f');
-  if(ball&&time<5)label('Забийте 2 голи у праві ворота →',w/2,58,16,'#ffd23f');
+  if(ball&&time<5)label(me.team?'← Забийте 2 голи у ліві ворота':'Забийте 2 голи у праві ворота →',w/2,58,16,'#ffd23f');
   if(!ball&&!gem&&time>15&&time<21)label('Хмара наближається!',w/2,58,18,'#7CFC00');
   const b=superBtn();
   circle(b.x,b.y,b.r,'#14213dcc');
@@ -411,10 +432,10 @@ function draw(){
 }
 function loop(t){
   const dt=Math.min(.033,(t-last)/1000||0);last=t;
-  if(running)update(dt);
+  if(running){if(net.role!='guest')update(dt);netStep(t)}
   draw();requestAnimationFrame(loop);
 }
-const autoAim=()=>{if(ball&&ball.owner==me)return ang(me,{x:W,y:H/2});const t=target(me)||closest(me,boxes.slice());return t?ang(me,t):me.dir};
+const autoAim=()=>{if(ball&&ball.owner==me)return ang(me,{x:me.team?0:W,y:H/2});const t=target(me)||closest(me,boxes.slice());return t?ang(me,t):me.dir};
 const mouseAim=e=>Math.atan2(e.offsetY/cam.z+cam.y-me.y,e.offsetX/cam.z+cam.x-me.x);
 let mouse=null;
 cv.oncontextmenu=e=>e.preventDefault();
@@ -471,7 +492,86 @@ function ui(){
 }
 $('shopBtn').onclick=()=>{$('shop').hidden=!$('shop').hidden};
 ui();
-$('play').onclick=e=>{e.target.blur();try{ac=ac||new AudioContext();ac.resume()}catch(x){}reset();running=true;menu.hidden=true};
+$('play').onclick=e=>{e.target.blur();try{ac=ac||new AudioContext();ac.resume()}catch(x){}
+  if(net.role=='guest'){say('Новий бій запускає той, хто створив кімнату.');return}
+  if(net.ok){start();return}
+  reset();running=true;menu.hidden=true};
+const say=t=>$('net').textContent=t;
+function start(){
+  if(!save.mode){save.mode=1;ui()}
+  reset();running=true;menu.hidden=true;send({t:'start',id:net.id});
+}
+function netStep(t){
+  if(!net.role||!net.conn||t-net.t<50)return;
+  net.t=t;
+  if(net.role=='guest'){send(Object.assign({t:'i'},stick()));return}
+  send({t:'s',mapId,score,time,texts,fx,cubes,
+    map:map.map(r=>r.join('')),
+    units:units.map(u=>({id:u.id,x:u.x,y:u.y,dir:u.dir,hp:u.hp,max:u.max,ammo:u.ammo,sup:u.sup,shield:u.shield,rage:u.rage,shown:u.shown,gems:u.gems,power:u.power,team:u.team,name:u.name,hi:HEROES.indexOf(u.h)})),
+    shots:shots.map(s=>({x:s.x,y:s.y,sup:s.sup,by:{h:{color:s.by.h.color}}})),
+    buffs:buffs.map(f=>({x:f.x,y:f.y,i:BUFFS.indexOf(f.b)})),
+    ball:ball&&{x:ball.x,y:ball.y,o:ball.owner?ball.owner.id:-1},
+    gem:gem&&{lead:gem.lead,timer:gem.timer}});
+}
+function onData(m){
+  if(net.role=='host'){
+    if(m.t=='hello'){net.hero=HEROES[m.hero]?m.hero:0;net.eq=[].concat(m.eq).slice(0,2);net.ok=true;start()}
+    if(m.t=='i')net.in={dx:+m.dx||0,dy:+m.dy||0};
+    if(m.t=='f'){const f=units.find(u=>u.id==net.id);if(f&&Number.isFinite(m.a))fire(f,m.a,m.sup)}
+    return;
+  }
+  if(m.t=='start'){net.id=m.id;running=true;menu.hidden=true;say('З\'єднано!')}
+  if(m.t=='end'&&running){score=m.score;end('',m.b)}
+  if(m.t=='s'&&running){
+    ({mapId,score,time,texts,fx,cubes,gem}=m);
+    map=m.map.map(r=>[...r]);boxes=[];shots=m.shots;
+    units=m.units.map(d=>Object.assign(d,{h:HEROES[d.hi],name:d.id==net.id?'Ви':d.id==0?'Друг':d.name}));
+    const mine=units.find(u=>u.id==net.id);if(mine)me=mine;else me.hp=0;
+    buffs=m.buffs.map(f=>({x:f.x,y:f.y,b:BUFFS[f.i]}));
+    ball=m.ball;if(ball)ball.owner=units.find(u=>u.id==m.ball.o)||null;
+  }
+}
+function leave(){const p=net.peer;net=fresh();if(p)p.destroy()}
+function lost(text){leave();running=false;menu.hidden=false;say(text)}
+function wire(c){
+  net.conn=c;
+  c.on('open',()=>{if(net.role=='guest')send({t:'hello',hero,eq:save.eq})});
+  c.on('data',onData);
+  c.on('close',()=>{if(net.conn==c)lost('З\'єднання втрачено.')});
+}
+function withPeer(run){
+  say('З\'єднуємося…');
+  if(window.Peer)return run();
+  const s=document.createElement('script');
+  s.src='https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
+  s.onload=run;s.onerror=()=>say('Не вдалося завантажити онлайн. Перевірте інтернет.');
+  document.head.append(s);
+}
+function host(vs){
+  leave();const mine=net;net.role='host';net.vs=vs;net.id=vs?3:1;
+  withPeer(()=>{
+    if(net!=mine)return;
+    const code=1000+Math.random()*9000|0;
+    net.peer=new Peer('serebanu-bush-'+code);
+    net.peer.on('open',()=>say('Код кімнати: '+code+'. Надішліть його другу й не закривайте гру.'));
+    net.peer.on('connection',c=>{if(net.conn)c.close();else wire(c)});
+    net.peer.on('error',()=>say('Помилка з\'єднання. Створіть кімнату ще раз.'));
+  });
+}
+$('coop').onclick=()=>host(false);
+$('vs').onclick=()=>host(true);
+$('join').onclick=()=>{
+  const code=$('code').value.trim();
+  if(!/^\d{4}$/.test(code)){say('Введіть 4 цифри коду.');return}
+  $('code').blur();leave();const mine=net;net.role='guest';
+  withPeer(()=>{
+    if(net!=mine)return;
+    net.peer=new Peer();
+    net.peer.on('open',()=>wire(net.peer.connect('serebanu-bush-'+code,{reliable:true})));
+    net.peer.on('error',()=>lost('Кімнату не знайдено або не вдалося з\'єднатися.'));
+    setTimeout(()=>{if(net==mine&&!running&&!(net.conn&&net.conn.open))lost('Не вдалося з\'єднатися. Спробуйте обоє через Wi-Fi.')},12000);
+  });
+};
 reset();requestAnimationFrame(loop);
 </script>
 <script>const tg=window.Telegram&&Telegram.WebApp;if(tg){tg.ready();tg.expand();if(tg.disableVerticalSwipes&&tg.isVersionAtLeast("7.7"))tg.disableVerticalSwipes()}</script>
